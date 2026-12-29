@@ -800,7 +800,7 @@ export const ContactModal = () => {
                 <p>Prefer to send your enquiry directly? Email <a className="font-medium underline" href="mailto:info@elluminate.sg">info@elluminate.sg</a> or contact us on WhatsApp.</p>
                 {formData.privacyConsent && fallback.brief && (
                   <>
-                    <p>{fallback.includedInEmail ? "Open an email draft with your details; review it and press Send in your email app." : "Your brief is long. Copy it below, then paste it into your email or WhatsApp message before sending."}</p>
+                    <p>{fallback.includedInEmail ? "Open an email draft to our team at info@exstatic.one with your details; review it and press Send in your email app." : "Your brief is long. Copy it below, then paste it into your email to info@exstatic.one or WhatsApp message before sending."}</p>
                     <div className="flex flex-wrap gap-2">
                       <a href={fallback.emailHref} className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-2 font-medium text-white hover:bg-primary/90" onClick={() => trackAnalyticsEvent("contact_channel_click", funnelPayload({ contact_channel: "email", link_location: "form_fallback" }))}>
                         <Mail className="h-4 w-4" /> Open email draft

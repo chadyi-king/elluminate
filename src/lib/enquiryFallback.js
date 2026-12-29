@@ -8,7 +8,7 @@ export function makeEnquiryFallback(fields, date) {
     ['Additional details', fields.additionalDetails],
   ];
   const brief = rows.filter(([, value]) => value?.trim()).map(([name,value]) => `${name}: ${value}`).join('\n');
-  const emailBase = `mailto:info@elluminate.sg?subject=${encodeURIComponent('Elluminate event enquiry')}`;
+  const emailBase = `mailto:info@exstatic.one?subject=${encodeURIComponent('Elluminate event enquiry')}`;
   const withBody = `${emailBase}&body=${encodeURIComponent(brief)}`;
   const includedInEmail = withBody.length <= 1800;
   return { brief, emailHref: includedInEmail ? withBody : emailBase, includedInEmail, whatsappHref:'https://api.whatsapp.com/send?phone=6588352482' };
