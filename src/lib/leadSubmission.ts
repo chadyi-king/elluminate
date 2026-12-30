@@ -1,138 +1,39 @@
 import { getAttribution, type Attribution } from "@/lib/attribution";
 import { trackLeadConversion } from "@/lib/tracking";
-import { runLeadSubmissionFlow } from "@/lib/leadSubmissionFlow.js";
-import { supabase } from "@/integrations/supabase/client";
-import type { TablesInsert } from "@/integrations/supabase/types";
+import { buildNativeEnquiry, submitNativeEnquiry, getAttemptKey, claimAcceptedConversion, nativeEnquiriesEnabled } from "@/lib/nativeEnquiry.js";
 
-type ContactSubmissionInsert = TablesInsert<"contact_submissions">;
-
-const ATTRIBUTION_FIELDS = [
-  "gclid",
-  "gbraid",
-  "wbraid",
-  "gad_source",
-  "utm_source",
-  "utm_medium",
-  "utm_campaign",
-  "utm_term",
-  "utm_content",
-  "referrer",
-  "landing_page",
-  "attribution_captured_at",
-] as const;
-
-type AttributionField = (typeof ATTRIBUTION_FIELDS)[number];
-type ManagedField = AttributionField | "id" | "lead_id" | "brand" | "service" | "form_name" | "submission_page";
-
-export type LeadSubmissionFields = Omit<ContactSubmissionInsert, ManagedField>;
-
+// The form no longer inserts into Lovable Cloud or invokes its mail queue.
+export interface LeadSubmissionFields {
+  name: string; email: string; phone: string | null; event_category: string | null;
+  organisation: string | null; organisation_type: string | null; expected_attendees: string | null;
+  additional_customisation: string | null; game_customisation: string | null;
+  add_on_services: string[] | null; additional_details: string | null; expected_date: string | null;
+}
 export interface SubmitLeadInput {
   fields: LeadSubmissionFields;
   formName: "plan_my_event" | "team_building_quote_brief";
-  service: string;
-  submissionPage?: string | null;
-  attribution?: Attribution;
-  emailKeyPrefix?: string;
-  formSessionId?: string;
+  service: string; submissionPage?: string | null;
+  attribution?: Attribution; formSessionId?: string;
+  privacyConsent: boolean; website: string;
 }
-
-export interface SubmitLeadResult {
-  submissionId: string;
-  emailQueueFailures: string[];
-  trackingFailed?: boolean;
-}
-
-const currentSubmissionPage = () => {
-  if (typeof window === "undefined") return null;
-  return `${window.location.pathname}${window.location.search}`;
-};
-
-const attributionColumns = (attribution: Attribution) => ({
-  gclid: attribution.gclid || null,
-  gbraid: attribution.gbraid || null,
-  wbraid: attribution.wbraid || null,
-  gad_source: attribution.gad_source || null,
-  utm_source: attribution.utm_source || null,
-  utm_medium: attribution.utm_medium || null,
-  utm_campaign: attribution.utm_campaign || null,
-  utm_term: attribution.utm_term || null,
-  utm_content: attribution.utm_content || null,
-  referrer: attribution.referrer || null,
-  landing_page: attribution.landing_page || null,
-  attribution_captured_at: attribution.captured_at || null,
-});
-
-const recordEmailQueueFailure = (
-  submissionId: string,
-  formName: string,
-  failedTemplates: string[],
-  formSessionId?: string,
-) => {
-  console.error("Lead saved but one or more email notifications could not be queued", {
-    submissionId,
-    formName,
-    failedTemplates,
-  });
-
-  if (typeof window === "undefined") return;
-  const trackingWindow = window as Window & { dataLayer?: Array<Record<string, unknown>> };
-  trackingWindow.dataLayer = trackingWindow.dataLayer || [];
-  trackingWindow.dataLayer.push({
-    event: "elluminate_email_queue_failed",
-    lead_id: submissionId,
-    form_session_id: formSessionId,
-    form_name: formName,
-    failed_templates: failedTemplates,
-  });
-};
-
+export interface SubmitLeadResult { submissionId: string; duplicate: boolean }
 export async function submitLead(input: SubmitLeadInput): Promise<SubmitLeadResult> {
-  const submissionId = crypto.randomUUID();
-  const attribution = input.attribution ?? getAttribution();
-  const submissionPage = input.submissionPage ?? currentSubmissionPage();
-  const emailKeyPrefix = input.emailKeyPrefix ?? input.formName;
-
-  const payload: ContactSubmissionInsert = {
-    ...input.fields,
-    id: submissionId,
-    lead_id: submissionId,
-    brand: "elluminate",
-    service: input.service,
-    form_name: input.formName,
-    submission_page: submissionPage,
-    ...attributionColumns(attribution),
-  };
-
-  const tracking = {
-    lead_id: submissionId,
-    form_session_id: input.formSessionId,
-    form_name: input.formName,
-    brand: "elluminate",
-    service: input.service,
-    event_category: input.fields.event_category ?? null,
-    page_path: submissionPage,
-    attribution,
-  };
-
-  return runLeadSubmissionFlow(
-    { payload, tracking, submissionId },
-    {
-      insert: (leadPayload: ContactSubmissionInsert) =>
-        supabase.from("contact_submissions").insert(leadPayload),
-      track: trackLeadConversion,
-      onTrackingFailure: (leadId: string) => {
-        console.error("Enquiry saved; browser tracking failed", { leadId, formName: input.formName });
-      },
-      sendEmail: (templateName: "contact-inquiry" | "contact-confirmation") =>
-        supabase.functions.invoke("send-transactional-email", {
-          body: {
-            templateName,
-            idempotencyKey: `${emailKeyPrefix}-${templateName}-${submissionId}`,
-            submissionId,
-          },
-        }),
-      onEmailFailure: (_leadId: string, failedTemplates: string[]) =>
-        recordEmailQueueFailure(submissionId, input.formName, failedTemplates, input.formSessionId),
-    },
-  );
+  if (!nativeEnquiriesEnabled) throw new Error("Automatic delivery is unavailable. Please use the email option below.");
+  const page = (input.submissionPage || '/').split(/[?#]/,1)[0];
+  const payload = buildNativeEnquiry(input.fields, input.privacyConsent, input.website, page);
+  const submissionKey = await getAttemptKey(payload);
+  const receipt = await submitNativeEnquiry(payload, submissionKey);
+  // Only the matching Google Workspace accepted receipt (including first-seen accepted replay) can count.
+  if (claimAcceptedConversion(receipt.reference)) {
+    try {
+      const tracking = {
+        lead_id: receipt.reference, form_session_id: input.formSessionId,
+        form_name: input.formName, brand: "elluminate", service: input.service,
+        event_category: input.fields.event_category, page_path: page,
+        attribution: input.attribution ?? getAttribution(),
+      };
+      await trackLeadConversion(tracking);
+    } catch { /* The accepted message must not be lost due to optional analytics. */ }
+  }
+  return { submissionId: receipt.reference, duplicate: receipt.duplicate };
 }

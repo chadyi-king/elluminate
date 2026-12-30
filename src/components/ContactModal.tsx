@@ -15,6 +15,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { format, startOfDay } from "date-fns";
 import { cn } from "@/lib/utils";
 import { submitLead } from "@/lib/leadSubmission";
+import { nativeEnquiriesEnabled } from "@/lib/nativeEnquiry.js";
 import { makeEnquiryFallback } from "@/lib/enquiryFallback.js";
 import { trackAnalyticsEvent } from "@/lib/tracking";
 import { getServicePageBlueprint, type ServiceFamily } from "@/data/servicePageBlueprints";
@@ -160,7 +161,7 @@ export const ContactModal = () => {
   const submitInFlightRef = useRef(false);
   const formSessionIdRef = useRef<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [deliveryIssue, setDeliveryIssue] = useState<"unconfirmed" | "saved" | null>(null);
+  const [deliveryIssue, setDeliveryIssue] = useState<"unconfirmed" | "direct" | null>(null);
   const [copyStatus, setCopyStatus] = useState("");
   const briefRef = useRef<HTMLTextAreaElement>(null);
   const [selectedDate, setSelectedDate] = useState<Date | undefined>(getInitialDate);
@@ -265,7 +266,7 @@ export const ContactModal = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isSubmitting || submitInFlightRef.current || deliveryIssue === "saved") {
+    if (isSubmitting || submitInFlightRef.current) {
       return;
     }
 
@@ -284,10 +285,11 @@ export const ContactModal = () => {
       return;
     }
 
-    // Honeypot: bots fill hidden fields. Silently drop and behave as success.
-    if (honeypotRef.current?.value) {
-      closeContactModal();
-      navigate("/thank-you-contact");
+    // No success or conversion without a verified receipt, including honeypot submissions.
+    if (honeypotRef.current?.value) return;
+
+    if (!nativeEnquiriesEnabled) {
+      setDeliveryIssue("direct");
       return;
     }
 
@@ -300,11 +302,12 @@ export const ContactModal = () => {
       typeof window !== "undefined" ? window.location.pathname + window.location.search : null;
 
     try {
-      const result = await submitLead({
+      await submitLead({
         formName: "plan_my_event",
         service: activeService,
         submissionPage,
-        emailKeyPrefix: "plan-my-event",
+        privacyConsent: formData.privacyConsent,
+        website: honeypotRef.current?.value || "",
         formSessionId: formSessionIdRef.current ?? undefined,
         fields: {
           name: formData.name.trim(),
@@ -318,16 +321,11 @@ export const ContactModal = () => {
           game_customisation: formData.gameCustomisation || null,
           add_on_services: formData.addOnServices.length > 0 ? formData.addOnServices : null,
           additional_details: formData.additionalDetails.trim() || null,
-          expected_date: selectedDate?.toISOString() || null,
+          expected_date: selectedDate ? format(selectedDate, "yyyy-MM-dd") : null,
         },
       });
 
-      if (result.emailQueueFailures.includes("contact-inquiry")) {
-        setDeliveryIssue("saved");
-        return; // Keep the saved brief available; do not create another submission.
-      }
-
-      // Reset and redirect. The thank-you page is diagnostic-only; conversions fire above after insert success.
+      // Reset and redirect only after a matching Google Workspace acceptance receipt.
       closeContactModal();
       setFormData({
         name: "",
@@ -351,7 +349,7 @@ export const ContactModal = () => {
       setDeliveryIssue("unconfirmed");
       const errorCode = typeof err === "object" && err && "code" in err ? String(err.code) : "unknown";
       trackAnalyticsEvent("lead_form_submit_error", funnelPayload({
-        error_stage: "save_or_queue",
+        error_stage: "mail_delivery",
         error_code: errorCode,
       }));
       toast({
@@ -783,17 +781,17 @@ export const ContactModal = () => {
 
               <Button
                 type="submit"
-                disabled={isSubmitting || deliveryIssue === "saved"}
+                disabled={isSubmitting}
                 className="w-full bg-primary text-white hover:bg-primary/90 transition-all"
               >
                 <Send className="w-4 h-4 mr-2" />
-                {isSubmitting ? "Sending..." : deliveryIssue === "saved" ? "Brief saved" : "Send My Event Brief"}
+                {isSubmitting ? "Sending..." : nativeEnquiriesEnabled ? "Send My Event Brief" : "Review Email Options"}
               </Button>
               <section className="space-y-3 rounded-lg border border-gray-200 bg-gray-50 p-3 text-sm text-gray-700" aria-label="Alternative ways to send your enquiry">
                 {deliveryIssue && (
                   <p role="alert" className="font-medium text-gray-900">
-                    {deliveryIssue === "saved"
-                      ? "Your brief was saved, but we could not confirm that the team was notified. Please send a copy directly."
+                    {deliveryIssue === "direct"
+                      ? "Automatic delivery is currently unavailable. Nothing has been sent. Please review and send your brief directly."
                       : "We could not confirm delivery. Your details are still here. Please send your brief directly."}
                   </p>
                 )}
