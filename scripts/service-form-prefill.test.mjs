@@ -39,6 +39,7 @@ test("prefill does not create a second lead or attribution path", () => {
   assert.match(contactModal, /additional_details:\s*formData\.additionalDetails\.trim\(\) \|\| null/);
   assert.doesNotMatch(contactModal, /trackLeadConversion|captureAttribution|gtag\(/);
 
+  assert.match(leadSubmission, /attribution:\s*input\.attribution \?\? getAttribution\(\)/);
   for (const key of [
     "gclid",
     "gbraid",
@@ -53,6 +54,6 @@ test("prefill does not create a second lead or attribution path", () => {
     "landing_page",
   ]) {
     assert.match(attribution, new RegExp(key));
-    assert.match(leadSubmission, new RegExp(key));
+    assert.doesNotMatch(leadSubmission, new RegExp(`\\b${key}\\s*:`));
   }
 });

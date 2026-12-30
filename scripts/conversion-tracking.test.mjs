@@ -12,6 +12,7 @@ const app = read("src/App.tsx");
 const googleTag = read("src/lib/googleTag.ts");
 const conversionDispatch = read("src/lib/conversionDispatch.js");
 const leadSubmission = read("src/lib/leadSubmission.ts");
+const nativeEnquiry = read("src/lib/nativeEnquiry.js");
 const main = read("src/main.tsx");
 const tracking = read("src/lib/tracking.ts");
 const trackingConfig = read("src/lib/trackingConfig.ts");
@@ -87,21 +88,22 @@ test("lead completion records Ads callback status and whether click attribution 
   assert.match(tracking, /send_to: ga4MeasurementId/);
 });
 
-test("all enquiry entry points use the shared Plan My Event post-insert flow", () => {
+test("all enquiry entry points use the shared Plan My Event post-mail-receipt flow", () => {
   assert.match(contactModal, /submitLead\(\{/);
   assert.match(contactModal, /formName: "plan_my_event"/);
   assert.match(teamBuilding, /useContactModal/);
   assert.match(teamBuilding, /openContactModal\(\{/);
   assert.doesNotMatch(teamBuilding, /submitLead\(\{/);
   assert.doesNotMatch(teamBuilding, /formName: "team_building_quote_brief"/);
-  assert.match(leadSubmission, /runLeadSubmissionFlow/);
-  assert.match(leadSubmission, /supabase\.from\("contact_submissions"\)\.insert/);
-  assert.match(leadSubmission, /contact-inquiry/);
-  assert.match(leadSubmission, /contact-confirmation/);
-  assert.match(leadSubmission, /idempotencyKey/);
+  assert.match(leadSubmission, /await submitNativeEnquiry\(payload, submissionKey\)/);
+  assert.match(leadSubmission, /claimAcceptedConversion\(receipt.reference\)/);
+  assert.doesNotMatch(leadSubmission, /supabase\.from|functions\.invoke|contact_submissions/);
+  assert.match(nativeEnquiry, /result\.accepted!==true/);
+  assert.match(nativeEnquiry, /result\.reference!==submissionKey/);
+  assert.match(nativeEnquiry, /response\.status!==200/);
 });
 
-test("shared submission payload preserves click and campaign attribution", () => {
+test("conversion retains attribution; the mail request excludes campaign identifiers", () => {
   for (const key of [
     "gclid",
     "gbraid",
@@ -116,7 +118,7 @@ test("shared submission payload preserves click and campaign attribution", () =>
     "landing_page",
   ]) {
     assert.match(attribution, new RegExp(key));
-    assert.match(leadSubmission, new RegExp(key));
+    assert.doesNotMatch(nativeEnquiry, new RegExp(`\\b${key}\\s*:`));
     assert.match(tracking, new RegExp(key));
   }
 });

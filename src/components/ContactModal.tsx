@@ -15,6 +15,8 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { format, startOfDay } from "date-fns";
 import { cn } from "@/lib/utils";
 import { submitLead } from "@/lib/leadSubmission";
+import { nativeEnquiriesEnabled } from "@/lib/nativeEnquiry.js";
+import { makeEnquiryFallback } from "@/lib/enquiryFallback.js";
 import { trackAnalyticsEvent } from "@/lib/tracking";
 import type { ServiceFamily } from "@/data/servicePageBlueprints";
 
@@ -202,8 +204,22 @@ export const ContactModal = () => {
   const submitInFlightRef = useRef(false);
   const formSessionIdRef = useRef<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [deliveryIssue, setDeliveryIssue] = useState<"unconfirmed" | "direct" | null>(null);
+  const [copyStatus, setCopyStatus] = useState("");
+  const briefRef = useRef<HTMLTextAreaElement>(null);
   const [selectedDate, setSelectedDate] = useState<Date | undefined>(getInitialDate);
   const [formData, setFormData] = useState(getInitialFormData);
+  const fallback = makeEnquiryFallback(formData, selectedDate ? format(selectedDate, "yyyy-MM-dd") : "");
+  const copyBrief = async () => {
+    try {
+      await navigator.clipboard.writeText(fallback.brief);
+      setCopyStatus("Brief copied. Paste it into your email or WhatsApp message.");
+    } catch {
+      briefRef.current?.focus();
+      briefRef.current?.select();
+      setCopyStatus("Select and copy the brief below manually.");
+    }
+  };
   const selectedBlueprint = useMemo(
     () =>
       blueprintModuleReady && serviceBlueprintModule && modalContext?.serviceSlug
@@ -315,14 +331,17 @@ export const ContactModal = () => {
       return;
     }
 
-    // Honeypot: bots fill hidden fields. Silently drop and behave as success.
-    if (honeypotRef.current?.value) {
-      closeContactModal();
-      navigate("/thank-you-contact");
+    // No success or conversion without a verified receipt, including honeypot submissions.
+    if (honeypotRef.current?.value) return;
+
+    if (!nativeEnquiriesEnabled) {
+      setDeliveryIssue("direct");
       return;
     }
 
     setIsSubmitting(true);
+    setDeliveryIssue(null);
+    setCopyStatus("");
     submitInFlightRef.current = true;
 
     const submissionPage =
@@ -333,7 +352,8 @@ export const ContactModal = () => {
         formName: "plan_my_event",
         service: activeService,
         submissionPage,
-        emailKeyPrefix: "plan-my-event",
+        privacyConsent: formData.privacyConsent,
+        website: honeypotRef.current?.value || "",
         formSessionId: formSessionIdRef.current ?? undefined,
         fields: {
           name: formData.name.trim(),
@@ -347,11 +367,11 @@ export const ContactModal = () => {
           game_customisation: formData.gameCustomisation || null,
           add_on_services: formData.addOnServices.length > 0 ? formData.addOnServices : null,
           additional_details: formData.additionalDetails.trim() || null,
-          expected_date: selectedDate?.toISOString() || null,
+          expected_date: selectedDate ? format(selectedDate, "yyyy-MM-dd") : null,
         },
       });
 
-      // Reset and redirect. The thank-you page is diagnostic-only; conversions fire above after insert success.
+      // Reset and redirect only after a matching Google Workspace acceptance receipt.
       closeContactModal();
       setFormData({
         name: "",
@@ -372,14 +392,15 @@ export const ContactModal = () => {
       navigate("/thank-you-contact");
     } catch (err) {
       console.error("Form submission error:", err);
+      setDeliveryIssue("unconfirmed");
       const errorCode = typeof err === "object" && err && "code" in err ? String(err.code) : "unknown";
       trackAnalyticsEvent("lead_form_submit_error", funnelPayload({
-        error_stage: "save_or_queue",
+        error_stage: "mail_delivery",
         error_code: errorCode,
       }));
       toast({
         title: "Something went wrong",
-        description: "Please try again, or email us at info@elluminate.sg.",
+        description: "We could not confirm delivery. Your details are still here; please email your brief below.",
         variant: "destructive",
       });
     } finally {
@@ -810,19 +831,36 @@ export const ContactModal = () => {
                 className="w-full bg-primary text-white hover:bg-primary/90 transition-all"
               >
                 <Send className="w-4 h-4 mr-2" />
-                {isSubmitting ? "Sending..." : "Send My Event Brief"}
+                {isSubmitting ? "Sending..." : nativeEnquiriesEnabled ? "Send My Event Brief" : "Review Email Options"}
               </Button>
-              <a
-                href="mailto:info@elluminate.sg"
-                onClick={() => trackAnalyticsEvent("contact_channel_click", funnelPayload({
-                  contact_channel: "email",
-                  link_location: "form_mobile_footer",
-                }))}
-                className="flex items-center justify-center gap-2 text-sm text-gray-500 transition-colors hover:text-primary md:hidden"
-              >
-                <Mail className="h-4 w-4" />
-                Prefer email? info@elluminate.sg
-              </a>
+              <section className="space-y-3 rounded-lg border border-gray-200 bg-gray-50 p-3 text-sm text-gray-700" aria-label="Alternative ways to send your enquiry">
+                {deliveryIssue && (
+                  <p role="alert" className="font-medium text-gray-900">
+                    {deliveryIssue === "direct"
+                      ? "Automatic delivery is currently unavailable. Nothing has been sent. Please review and send your brief directly."
+                      : "We could not confirm delivery. Your details are still here. Please send your brief directly."}
+                  </p>
+                )}
+                <p>Prefer to send your enquiry directly? Email <a className="font-medium underline" href="mailto:info@elluminate.sg">info@elluminate.sg</a> or contact us on WhatsApp.</p>
+                {formData.privacyConsent && fallback.brief && (
+                  <>
+                    <p>{fallback.includedInEmail ? "Open an email draft to our team at info@exstatic.one with your details; review it and press Send in your email app." : "Your brief is long. Copy it below, then paste it into your email to info@exstatic.one or WhatsApp message before sending."}</p>
+                    <div className="flex flex-wrap gap-2">
+                      <a href={fallback.emailHref} className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-2 font-medium text-white hover:bg-primary/90" onClick={() => trackAnalyticsEvent("contact_channel_click", funnelPayload({ contact_channel: "email", link_location: "form_fallback" }))}>
+                        <Mail className="h-4 w-4" /> Open email draft
+                      </a>
+                      <Button type="button" variant="outline" onClick={copyBrief}>Copy brief</Button>
+                    </div>
+                    <details className="space-y-2" open={deliveryIssue !== null || !fallback.includedInEmail || Boolean(copyStatus)}>
+                      <summary className="cursor-pointer font-medium">Review or manually copy your brief</summary>
+                      <Textarea ref={briefRef} readOnly value={fallback.brief} aria-label="Your enquiry brief" className="min-h-[120px] bg-white text-gray-900" />
+                    </details>
+                    <p role="status" className="text-xs">{copyStatus}</p>
+                  </>
+                )}
+                <a href={fallback.whatsappHref} target="_blank" rel="noopener noreferrer" onClick={() => trackAnalyticsEvent("contact_channel_click", funnelPayload({ contact_channel: "whatsapp", link_location: "form_fallback" }))} className="inline-flex items-center font-medium underline">Open WhatsApp</a>
+                <p className="text-xs text-gray-500">Opening an email draft or WhatsApp does not send your enquiry. Please review and send it yourself.</p>
+              </section>
             </form>
 
           </div>
